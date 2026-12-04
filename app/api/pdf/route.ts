@@ -103,7 +103,7 @@ export async function GET() {
     return new Response(pdfBuffer as unknown as BodyInit, {
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': 'attachment; filename="quini6-historico.pdf"',
+        'Content-Disposition': 'attachment; filename="historico sale rev.pdf"',
       },
     });
   } catch (err) {

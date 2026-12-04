@@ -35,8 +35,19 @@ function formatDisplayDate(iso: string) {
 
 async function run() {
   console.log('Consultando última fecha en Supabase...');
-  const { data: lastSync } = await supabase.from('sync_log').select('last_sorteo_date').order('last_sorteo_date', { ascending: false }).limit(1);
-  const minRequiredIso = (lastSync && lastSync.length > 0) ? lastSync[0].last_sorteo_date : '0000-00-00';
+  const { data: lastDraw, error: drawErr } = await supabase
+    .from('sorteos')
+    .select('fecha')
+    .order('fecha', { ascending: false })
+    .limit(1);
+
+  if (drawErr) {
+    console.error('\n[ERROR CRÍTICO] No se pudo conectar con Supabase:', drawErr.message);
+    console.error('El proyecto gratuito de Supabase probablemente esté PAUSADO por inactividad.');
+    console.error('Ingresá a https://supabase.com/dashboard/project/iqclxkdhuamgeegghmqg y hacé clic en "Restore Project".\n');
+    process.exit(1);
+  }
+  const minRequiredIso = (lastDraw && lastDraw.length > 0) ? lastDraw[0].fecha : '0000-00-00';
   console.log('Última fecha DB:', minRequiredIso);
 
   const res = await fetch(SORTEOS_URL);
@@ -110,7 +121,13 @@ async function run() {
     if (err1) throw err1;
     console.log('Calculando históricos...');
     await supabase.rpc('recalcular_nums');
-    await supabase.from('sync_log').insert({ last_sorteo_date: maxDate, ejecutado_en: new Date().toISOString(), nuevos: allSorteos.length });
+    const { count: totalCount } = await supabase.from('sorteos').select('*', { count: 'exact', head: true });
+    await supabase.from('sync_log').insert({
+      ejecutado_en: new Date().toISOString(),
+      nuevos: allSorteos.length,
+      total: totalCount || 0,
+      error: null
+    });
     console.log('¡Sincronización completa!');
   }
 }

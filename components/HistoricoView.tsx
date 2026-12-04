@@ -22,7 +22,7 @@ export function HistoricoView({ sorteos, ultimaSync, total }: Props) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'quini6-historico.pdf';
+      a.download = 'historico sale rev.pdf';
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {

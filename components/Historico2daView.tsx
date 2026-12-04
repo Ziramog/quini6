@@ -43,7 +43,7 @@ export function Historico2daView() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'quini6-2da-historico.pdf';
+      a.download = 'historico 2da trad.pdf';
       a.click();
       URL.revokeObjectURL(url);
     } catch {
