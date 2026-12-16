@@ -365,16 +365,16 @@ export function GeneradorAvanzado({ stats, sorteos = [], grupo }: Props) {
             />
             <label htmlFor="chkVencidos">Priorizar vencidos</label>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" title="Exige entre 3 y 5 decenas distintas cualesquiera (máx. 3 bolillas en una misma decena, cubre ~97% de los sorteos reales)">
             <input
               type="checkbox"
               checked={config.respetoDecenas}
               onChange={e => setConfig(c => ({ ...c, respetoDecenas: e.target.checked }))}
               id="chkDecenas"
             />
-            <label htmlFor="chkDecenas">Balance decenas</label>
+            <label htmlFor="chkDecenas">Balance decenas (3–5)</label>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" title="Permite 0 o 1 par consecutivo (~87% de los sorteos) y evita 2 o más consecutivos">
             <input
               type="checkbox"
               checked={config.penalizarConsecutivos}
@@ -406,7 +406,7 @@ export function GeneradorAvanzado({ stats, sorteos = [], grupo }: Props) {
             />
             <label htmlFor="chkTriplas">Tripletas frec.</label>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" title="Opcional: reduce bolillas del último sorteo (por defecto apagado porque ~59% de los sorteos repite al menos 1 bolilla)">
             <input
               type="checkbox"
               checked={config.evitarRepeticionReciente}
@@ -432,20 +432,30 @@ export function GeneradorAvanzado({ stats, sorteos = [], grupo }: Props) {
       {/* Resumen del lote */}
       {lote && lote.tarjetas.length > 0 && (
         <>
-          {lote.tarjetas.length > 1 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700">
-              <span>
-                <strong>Cobertura del lote:</strong> {lote.numerosCubiertos}/46 bolillas únicas (
-                {Math.round((lote.numerosCubiertos / 46) * 100)}%)
-              </span>
-              <span>
-                <strong>Solapamiento prom.:</strong> {lote.solapamientoPromedio} nros/par
-              </span>
-              <span>
-                <strong>Filtros OK:</strong> {lote.cumplenFiltros}/{lote.tarjetas.length}
-              </span>
-            </div>
-          )}
+          {lote.tarjetas.length > 1 && (() => {
+            const conteo = new Map<number, number>();
+            lote.tarjetas.forEach(t =>
+              t.numeros.forEach(n => conteo.set(n, (conteo.get(n) ?? 0) + 1)),
+            );
+            const maxRep = Math.max(...Array.from(conteo.values()), 0);
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700">
+                <span>
+                  <strong>Cobertura:</strong> {lote.numerosCubiertos}/46 bolillas (
+                  {Math.round((lote.numerosCubiertos / 46) * 100)}%)
+                </span>
+                <span>
+                  <strong>Solapamiento prom.:</strong> {lote.solapamientoPromedio} nros/par
+                </span>
+                <span>
+                  <strong>Máx. rep./bolilla:</strong> {maxRep}× en {lote.tarjetas.length} tarjetas
+                </span>
+                <span>
+                  <strong>Filtros OK:</strong> {lote.cumplenFiltros}/{lote.tarjetas.length}
+                </span>
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {lote.tarjetas.map((t, i) => (

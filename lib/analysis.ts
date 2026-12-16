@@ -138,7 +138,7 @@ export const DEFAULT_CONFIG_TARJETA: ConfigTarjeta = {
   penalizarConsecutivos: true,
   usarParesFrecuentes: true,
   usarTripletas: true,
-  evitarRepeticionReciente: true,
+  evitarRepeticionReciente: false,
   evitarHistoricas: true,
 };
 
@@ -703,70 +703,71 @@ function computeBaseScores(
 
   return stats.slice(0, TOTAL_BOLAS).map(s => {
     const n = s.numero;
-    let peso = Math.max(s.puntaje, 0.08);
+    // Compresión suave alrededor de 1.0 para que los pesos inclinen sin clonar las mismas 5 bolillas
+    let peso = 0.75 + s.puntaje * 0.5;
     const razones: string[] = [];
 
     // 1. Sesgo por modalidad del bolillero (SALE / REV / TRAD / 2DA)
     if (config.modo !== 'AMBOS') {
       const frecModo = getFrecModo(s, config.modo);
       const norm = frecModo / maxModoFrec;
-      peso += norm * 0.35;
+      peso += norm * 0.2;
       if (norm >= 0.72) razones.push(`Frec. ${config.modo}`);
     }
 
-    // 2. Semáforo — vencidos/atrasados priorizados
+    // 2. Semáforo — vencidos/atrasados con boost moderado para no concentrar el lote
     if (config.incluirVencidos) {
       if (s.estado === 'VENCIDO') {
-        peso *= 1.55;
+        peso *= 1.25;
         razones.push('Vencido');
       } else if (s.estado === 'ATRASADO') {
-        peso *= 1.25;
+        peso *= 1.12;
         razones.push('Atrasado');
       } else if (s.estado === 'CALIENTE') {
-        peso *= 0.75;
+        peso *= 0.9;
       }
     }
 
-    // 3. Pares frecuentes (bonus base; además se aplica afinidad dinámica al armar la tarjeta)
+    // 3. Pares frecuentes (bonus base moderado; afinidad dinámica al armar la tarjeta)
     if (config.usarParesFrecuentes && paresFrecuentes.length > 0) {
       const topPair = paresFrecuentes.find(p => p.par[0] === n || p.par[1] === n);
       if (topPair) {
-        peso *= 1 + 0.2 * (topPair.veces / maxPairVeces);
+        peso *= 1 + 0.12 * (topPair.veces / maxPairVeces);
         razones.push('Par frecuente');
       }
     }
 
-    // 4. Tripletas frecuentes (bonus base)
+    // 4. Tripletas frecuentes (bonus base moderado)
     if (config.usarTripletas && tripletasFrecuentes.length > 0) {
       const topTripla = tripletasFrecuentes.find(t => t.tripla.includes(n));
       if (topTripla) {
-        peso *= 1 + 0.15 * (topTripla.veces / maxTriplaVeces);
+        peso *= 1 + 0.1 * (topTripla.veces / maxTriplaVeces);
         razones.push('Tripleta');
       }
     }
 
-    // 5. Evitar números del último sorteo
+    // 5. Evitar números del último sorteo (solo si el usuario lo activa explícitamente)
     if (config.evitarRepeticionReciente && recientesNumeros.has(n)) {
-      peso *= 0.25;
+      peso *= 0.35;
     }
 
     // 6. Estrategia Anti-Pozo Compartido (reduce sesgo humano de fechas 01-31 y múltiplos de 5)
     if (estrategia === 'ANTI_POZO') {
       if (n >= 32) {
-        peso *= 1.75;
+        peso *= 1.55;
         razones.push('Anti-pozo (≥32)');
       } else if (n === 0) {
-        peso *= 1.35;
+        peso *= 1.25;
         razones.push('Anti-pozo (00)');
       } else if (n <= 12) {
-        peso *= 0.62;
+        peso *= 0.7;
       }
       if (n > 0 && n % 5 === 0) {
-        peso *= 0.82;
+        peso *= 0.85;
       }
     }
 
-    return { numero: n, score: Math.max(peso, 0.01), razones };
+    return { numero: n, score: Math.max(peso, 0.05), razones };
   });
 }
 
@@ -791,6 +792,14 @@ function buildTripletLookup(
   return tripletasFrecuentes.map(t => ({ tripla: t.tripla, peso: t.veces / maxV }));
 }
 
+function contarPorDecena(numeros: number[]): number[] {
+  const counts = [0, 0, 0, 0, 0];
+  for (const n of numeros) {
+    counts[Math.min(4, Math.floor(n / 10))]++;
+  }
+  return counts;
+}
+
 function elegirPonderado(
   pool: PesoBola[],
   elegidos: number[],
@@ -798,14 +807,25 @@ function elegirPonderado(
   pairMap: Map<string, number>,
   triplets: { tripla: [number, number, number]; peso: number }[],
   usoPrevio?: Map<number, number>,
+  usoFactor = 0,
 ): number {
+  const consecActuales =
+    config.penalizarConsecutivos && elegidos.length >= 2
+      ? contarConsecutivos([...elegidos].sort((a, b) => a - b))
+      : 0;
+  const elegidosSet = new Set(elegidos);
+
   const weights = pool.map(item => {
     let w = item.score;
 
-    // Penalización real de consecutivos durante la selección
+    // Permitir libremente 0 o 1 par consecutivo (~87% de los sorteos reales);
+    // penalizar fuerte solo si intentara crear un 2.º consecutivo o trío seguido
     if (config.penalizarConsecutivos && elegidos.length > 0) {
-      const formaConsec = elegidos.some(e => Math.abs(e - item.numero) === 1);
-      if (formaConsec) w *= 0.2;
+      const adyacentes =
+        (elegidosSet.has(item.numero - 1) ? 1 : 0) + (elegidosSet.has(item.numero + 1) ? 1 : 0);
+      if (adyacentes > 0 && consecActuales + adyacentes > 1) {
+        w *= 0.08;
+      }
     }
 
     // Afinidad real con pares frecuentes ya presentes en la tarjeta
@@ -814,9 +834,9 @@ function elegirPonderado(
       for (const e of elegidos) {
         const key = e < item.numero ? `${e}-${item.numero}` : `${item.numero}-${e}`;
         const strength = pairMap.get(key);
-        if (strength) pairBonus += strength * 0.45;
+        if (strength) pairBonus += strength * 0.3;
       }
-      if (pairBonus > 0) w *= 1 + Math.min(pairBonus, 1.2);
+      if (pairBonus > 0) w *= 1 + Math.min(pairBonus, 0.8);
     }
 
     // Afinidad real con tripletas frecuentes
@@ -825,16 +845,16 @@ function elegirPonderado(
       for (const t of triplets) {
         if (!t.tripla.includes(item.numero)) continue;
         const matches = elegidos.filter(e => t.tripla.includes(e)).length;
-        if (matches === 2) triplaBonus += t.peso * 0.9;
-        else if (matches === 1) triplaBonus += t.peso * 0.25;
+        if (matches === 2) triplaBonus += t.peso * 0.6;
+        else if (matches === 1) triplaBonus += t.peso * 0.18;
       }
-      if (triplaBonus > 0) w *= 1 + Math.min(triplaBonus, 1.2);
+      if (triplaBonus > 0) w *= 1 + Math.min(triplaBonus, 0.8);
     }
 
-    // Diversificación en modo COBERTURA (penaliza bolillas ya usadas en el lote)
-    if (usoPrevio) {
+    // Alternancia / diversificación en lotes múltiples (suave en Equilibrado/Anti-Pozo, fuerte en Cobertura)
+    if (usoPrevio && usoFactor > 0) {
       const usos = usoPrevio.get(item.numero) ?? 0;
-      if (usos > 0) w *= 1 / (1 + usos * 2.2);
+      if (usos > 0) w *= 1 / (1 + usos * usoFactor);
     }
 
     return Math.max(w, 0.0001);
@@ -855,31 +875,17 @@ function muestrearCandidata(
   pairMap: Map<string, number>,
   triplets: { tripla: [number, number, number]; peso: number }[],
   usoPrevio?: Map<number, number>,
+  usoFactor = 0,
 ): number[] {
+  // Muestreo libre sobre las 46 bolillas (00-45): no fuerza 1 por cada decena 0-39,
+  // permitiendo patrones reales donde 1 o 2 decenas (incluida 00-09) queden vacías o con 2-3 bolas.
   const elegida: number[] = [];
   const agregados = new Set<number>();
-
-  if (config.respetoDecenas) {
-    // 1 de cada decena 0-9, 10-19, 20-29, 30-39 en orden aleatorio para no sesgar afinidades
-    const decenasGroups = [
-      scored.filter(s => s.numero <= 9),
-      scored.filter(s => s.numero >= 10 && s.numero <= 19),
-      scored.filter(s => s.numero >= 20 && s.numero <= 29),
-      scored.filter(s => s.numero >= 30 && s.numero <= 39),
-    ].sort(() => Math.random() - 0.5);
-
-    for (const grupo of decenasGroups) {
-      if (!grupo.length) continue;
-      const n = elegirPonderado(grupo, elegida, config, pairMap, triplets, usoPrevio);
-      agregados.add(n);
-      elegida.push(n);
-    }
-  }
 
   while (elegida.length < 6) {
     const pool = scored.filter(s => !agregados.has(s.numero));
     if (!pool.length) break;
-    const n = elegirPonderado(pool, elegida, config, pairMap, triplets, usoPrevio);
+    const n = elegirPonderado(pool, elegida, config, pairMap, triplets, usoPrevio, usoFactor);
     if (!agregados.has(n)) {
       agregados.add(n);
       elegida.push(n);
@@ -925,6 +931,16 @@ function evaluarViolacionFiltros(
     penalizacion += (consecutivos - 1) * 50;
   }
 
+  // Balance realista de decenas (~97% de los sorteos reales):
+  // entre 3 y 5 decenas distintas cualesquiera, y como máximo 3 bolillas en una misma decena
+  if (config.respetoDecenas) {
+    const counts = contarPorDecena(numeros);
+    const distintas = counts.filter(c => c > 0).length;
+    const maxEnUna = Math.max(...counts);
+    if (distintas < 3) penalizacion += (3 - distintas) * 45;
+    if (maxEnUna > 3) penalizacion += (maxEnUna - 3) * 40;
+  }
+
   if (estrategia === 'ANTI_POZO') {
     const mayores31 = numeros.filter(n => n >= 32).length;
     if (mayores31 < 2) penalizacion += (2 - mayores31) * 35;
@@ -939,7 +955,7 @@ function construirTarjeta(
   stats: EstadisticaNumero[],
   scoredMap: Map<number, PesoBola>,
   config: ConfigTarjeta,
-  recientesNumeros: Set<number>,
+  _recientesNumeros: Set<number>,
   pairMap: Map<string, number>,
   cumpleFiltros: boolean,
   allSorteos: Sorteo[],
@@ -952,9 +968,11 @@ function construirTarjeta(
     const s = stats[n];
     return s && (s.estado === 'VENCIDO' || s.estado === 'ATRASADO');
   });
-  const decenasUsadas = Array.from(new Set(ordenados.map(n => Math.floor(n / 10)))).sort(
-    (a, b) => a - b,
-  );
+  const decenaCounts = contarPorDecena(ordenados);
+  const decenasUsadas = decenaCounts
+    .map((c, idx) => (c > 0 ? idx : -1))
+    .filter(idx => idx >= 0);
+  const maxPorDecena = Math.max(...decenaCounts);
   const mayores31 = ordenados.filter(n => n >= 32).length;
   const antipopularidad = calcularAntipopularidad(ordenados);
 
@@ -974,9 +992,13 @@ function construirTarjeta(
 
   // Razones explicativas reales
   const razones: string[] = [];
-  if (suma >= minSuma && suma <= maxSuma) razones.push(`Suma ${suma} ✓`);
-  if (pares >= minPares && pares <= maxPares) razones.push(`${pares}P/${6 - pares}I ✓`);
-  if (consecutivos === 0) razones.push('Sin consecutivos');
+  const formaDecenas = [...decenaCounts]
+    .filter(c => c > 0)
+    .sort((a, b) => b - a)
+    .join('-');
+  razones.push(`${decenasUsadas.length} dec. (${formaDecenas})`);
+  if (consecutivos === 0) razones.push('0 consec.');
+  else if (consecutivos === 1) razones.push('1 par consec.');
   if (vencidosIncluidos.length > 0) {
     razones.push(`${vencidosIncluidos.length} venc./atr.`);
   }
@@ -1002,21 +1024,40 @@ function construirTarjeta(
 
   if (config.modo !== 'AMBOS') razones.push(`Modo ${config.modo}`);
 
-  // Confianza (alineación con el perfil configurado, 0-100)
-  let confianza = 35;
-  if (pares >= minPares && pares <= maxPares) confianza += 15;
-  if (suma >= minSuma && suma <= maxSuma) confianza += 15;
-  if (consecutivos === 0) confianza += 10;
-  else if (consecutivos === 1) confianza += 5;
-  if (decenasUsadas.length >= 4) confianza += 10;
-  if (vencidosIncluidos.length >= 2) confianza += 5;
-  if (ordenados.filter(n => recientesNumeros.has(n)).length === 0) confianza += 5;
-  if ((config.estrategia ?? 'EQUILIBRADO') === 'ANTI_POZO') {
-    confianza = Math.round(confianza * 0.65 + antipopularidad * 0.35);
-  } else if (antipopularidad >= 65) {
-    confianza += 5;
+  // Perfil calibrado (0-100) que diferencia tarjetas sin saturarse en 100/100:
+  // Suma cercana a 135 (25) + Paridad (20) + Forma decenas (20) + Consecutivos (15) + Anti-pozo (20)
+  let perfil = 0;
+
+  // 1. Suma (0-25 pts)
+  if (suma >= minSuma && suma <= maxSuma) {
+    const distCentro = Math.abs(suma - 135);
+    perfil += Math.max(10, 25 - distCentro * 0.3);
+  } else {
+    const distBorde = suma < minSuma ? minSuma - suma : suma - maxSuma;
+    perfil += Math.max(0, 8 - distBorde * 0.3);
   }
-  confianza = Math.max(0, Math.min(100, confianza));
+
+  // 2. Paridad (0-20 pts)
+  if (pares >= minPares && pares <= maxPares) {
+    if (pares === 3) perfil += 20;
+    else if (pares === 2 || pares === 4) perfil += 15;
+    else perfil += 10;
+  }
+
+  // 3. Distribución de decenas (0-20 pts)
+  if (decenasUsadas.length === 4 && maxPorDecena <= 2) perfil += 20; // 2-2-1-1-0 (patrón #1 real)
+  else if (decenasUsadas.length >= 3 && maxPorDecena <= 3) perfil += 16; // 3-2-1-0-0, 3-1-1-1-0, 2-1-1-1-1, 2-2-2-0-0
+  else perfil += 6;
+
+  // 4. Consecutivos (0-15 pts)
+  if (consecutivos === 0) perfil += 15;
+  else if (consecutivos === 1) perfil += 13;
+  else if (consecutivos === 2) perfil += 5;
+
+  // 5. Anti-popularidad / valor esperado (0-20 pts)
+  perfil += antipopularidad * 0.2;
+
+  const confianza = Math.max(0, Math.min(100, Math.round(perfil)));
 
   return {
     numeros: ordenados,
@@ -1108,6 +1149,9 @@ export function generarLoteTarjetas(
 
   const estrategia = config.estrategia ?? 'EQUILIBRADO';
   const esCobertura = estrategia === 'COBERTURA' && cantidad > 1;
+  const esLoteMultiple = cantidad > 1;
+  const usoFactor = esCobertura ? 2.4 : esLoteMultiple ? 0.6 : 0;
+  const maxRepSuave = Math.max(2, Math.ceil((cantidad * 6) / TOTAL_BOLAS) + 1);
   const tarjetasPreviasSet = new Set<string>();
   const usoPrevio = new Map<number, number>();
   const tarjetas: TarjetaGenerada[] = [];
@@ -1116,7 +1160,7 @@ export function generarLoteTarjetas(
 
   for (let idx = 0; idx < cantidad; idx++) {
     const candidatasValidas: number[][] = [];
-    const targetPoolSize = esCobertura ? 18 : 1;
+    const targetPoolSize = esCobertura ? 18 : esLoteMultiple ? 6 : 1;
     let mejorFallback: { nums: number[]; pen: number } | null = null;
 
     for (let intento = 0; intento < MAX_INTENTOS; intento++) {
@@ -1125,7 +1169,8 @@ export function generarLoteTarjetas(
         config,
         pairMap,
         tripletList,
-        esCobertura ? usoPrevio : undefined,
+        esLoteMultiple ? usoPrevio : undefined,
+        usoFactor,
       );
       const { cumple, penalizacion } = evaluarViolacionFiltros(
         nums,
@@ -1164,6 +1209,25 @@ export function generarLoteTarjetas(
           const scoreCob = nuevos * 3 - maxOverlap * 4 - avgUso * 1.5;
           if (scoreCob > mejorScoreCobertura) {
             mejorScoreCobertura = scoreCob;
+            elegida = cand;
+          }
+        }
+      } else if (esLoteMultiple && tarjetas.length > 0) {
+        // Alternancia suave en lotes de 5 o 10: evita repetir una misma bolilla en exceso
+        elegida = candidatasValidas[0];
+        let mejorScoreAlt = -Infinity;
+
+        for (const cand of candidatasValidas) {
+          const excesos = cand.filter(n => (usoPrevio.get(n) ?? 0) >= maxRepSuave).length;
+          const maxOverlap = Math.max(
+            ...tarjetas.map(prev => {
+              const prevSet = new Set(prev.numeros);
+              return cand.filter(n => prevSet.has(n)).length;
+            }),
+          );
+          const scoreAlt = -excesos * 5 - Math.max(0, maxOverlap - 2) * 3;
+          if (scoreAlt > mejorScoreAlt) {
+            mejorScoreAlt = scoreAlt;
             elegida = cand;
           }
         }
